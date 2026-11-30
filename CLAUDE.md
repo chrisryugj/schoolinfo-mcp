@@ -1,20 +1,19 @@
 # CLAUDE.md
 
-## ⚠️ 배포 — 두 갈래 (MCP는 fly 통합호스트, 웹앱은 Vercel)
+## ⚠️ 배포: main 푸시 한 번으로 두 곳 자동 반영 (NCP, 2026-11 부터)
 
-### 웹앱 — Vercel `school.gomdori.app` (2026-07-04부터)
-공식 웹앱(브라우저용 UI + `/api/*` + `/mcp`)은 **Vercel 프로젝트 `schoolinfo-mcp`**로 서빙. 주소 **`https://school.gomdori.app`**.
+fly(`school-mcp`·통합 호스트)와 Vercel 은 더 쓰지 않는다. `fly deploy`·`vercel deploy` 금지.
 
-- **함정**: 이 패키지는 npm 라이브러리(`main: ./dist/index.js`)를 겸해서, Vercel 기본 감지(`framework: node`)가 라이브러리 진입점을 서버 함수로 오인 → `FUNCTION_INVOCATION_FAILED`("Invalid export"). 그래서 `vercel.json`에 **`framework: null` + `functions."api/index.ts"` 단일 함수**로 고정하고, 전 경로를 `rewrites`로 `/api/index?__vpath=/$1`에 실어 보낸 뒤 `api/index.ts`에서 원경로 복원(고정 destination rewrite는 `req.url`을 덮어씀).
-- **반영 절차**: main 커밋·푸시 후 `cd ~/workspace/schoolinfo-mcp && vercel build --prod && vercel deploy --prebuilt --prod` (클라우드 빌드는 감지 이슈로 불안정 → **로컬 빌드 후 `--prebuilt` 업로드가 정석**) → `curl https://school.gomdori.app/health` 확인
-- env: `SCHOOLINFO_API_KEY`·`NEIS_API_KEY`가 Vercel 프로젝트(production/preview)에 등록돼 있음
-- **파싱 성능 주의**: 큰 수행평가 hwpx(1.6MB)가 서버리스에서 13~18초(로컬 1.2초). memory 상향은 무효 확인 → 병목은 학교알리미 다운로드(외부). maxDuration 60(기본 300s)라 타임아웃은 안 남
+### 웹앱: `https://school.gomdori.app` (ax-web, 2026-11-27 부터)
+- 이 레포 main 에 푸시하면 ax-web 의 autodeploy 가 1분 안에 이 레포 `Dockerfile` 로 빌드해 `web-school-1` 컨테이너를 바꾼다. 로그 `journalctl -u ax-autodeploy@web`
+- 비밀 값은 서버 `school.env`(학교알리미·NEIS 키). 서버 구성 정본은 ncp-gov 레포 README
+- 확인: `curl https://school.gomdori.app/health`
+
+### MCP: `https://mcp.gomdori.app/school` (ax-mcp 통합 호스트, gomdori-mcp)
+- gomdori-mcp `Dockerfile` 의 `SCHOOL_SHA` 로 이 레포 커밋을 고정해 빌드한다. 이 레포만 푸시해서는 MCP 에 반영되지 않는다. 새 커밋을 `SCHOOL_SHA` 에 적어 gomdori-mcp main 에 푸시하면 autodeploy 가 mcp-a → mcp-b 차례로 바꾼다
+- 메모리 상한: gomdori-mcp `launcher.js` 의 `MEM_CAP_MB.school`(640MB). 첨부 문서 kordoc 파싱 한 번에 RSS 가 136 → 320MB 로 는다(2026-11-30 실측). 상한이 이보다 낮으면 평가계획 호출마다 재시작돼 진행 중 요청이 502 로 끊긴다
+- 확인: `curl https://mcp.gomdori.app/healthz`
+
+## 코드 주의
+- 첨부 파싱(`src/evaluation.ts`)은 `oneParseAtATime` 으로 한 번에 하나만 돌리고, 파일 단위 결과를 6시간 캐시한다. 새 파싱 경로도 이 둘을 거치게 할 것
 - 지역코드: `src/regions.json`은 2026 개편(전남광주통합특별시·인천 신설구·화성 분구)을 **union**으로 반영 — 학교알리미 API가 과도기라 구(광주광역시/전라남도)·신(전남광주통합특별시) 명칭을 섞어 주므로 both 유지해야 브릿지가 안 깨짐
-
-### MCP — fly 통합 호스트 (2026-07-02부터)
-MCP 전용 서빙은 **[gomdori-mcp](https://github.com/chrisryugj/gomdori-mcp) 통합 호스트**(fly 앱 `korean-law-mcp` 1대, MCP 5종 동거).
-
-- MCP 주소: `https://mcp.gomdori.app/school` (MCP 엔드포인트. `/school/xyz`는 프리픽스만 벗겨 전달)
-- 구 fly 앱 `school-mcp`는 **중단 상태**(`fly scale count 0`, 주소·앱은 보존) — 복구는 `fly scale count 1 -a school-mcp`
-- **반영 절차**: main에 커밋·푸시한 뒤 `cd ~/workspace/gomdori-mcp && fly deploy -c fly.production.toml` (Dockerfile이 GitHub main을 clone→tsup 빌드) → `curl https://mcp.gomdori.app/healthz` 확인
-- 시크릿 `SCHOOLINFO_API_KEY`·`NEIS_API_KEY`는 korean-law-mcp 앱에도 이관돼 있음

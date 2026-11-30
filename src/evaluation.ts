@@ -13,6 +13,7 @@ import { parse } from "kordoc";
 import iconv from "iconv-lite";
 import type { School } from "./client.js";
 import { fetchWithRetry } from "./lib/fetch-with-retry.js";
+import { SimpleCache } from "./lib/cache.js";
 
 const BASE = "https://www.schoolinfo.go.kr";
 export const DISCLOSURE_PORTAL = `${BASE}/ei/ss/pneiss_a03_s0.do`;
@@ -28,6 +29,25 @@ const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024;
 export const MAX_ALL_DOCS = 20;
 /** 이 길이 미만이면 이미지 PDF 등으로 본문 추출이 사실상 실패한 것으로 간주 */
 const MIN_USEFUL_MD = 200;
+
+/**
+ * 문서 파싱은 한 번에 하나씩. kordoc 파싱 한 번에 RSS 가 150MB 넘게 늘어(실측 136 → 320MB),
+ * 동시에 여러 개가 돌면 원격 서버의 메모리 상한을 넘어 프로세스가 재시작되고 진행 중 요청이 모두 끊긴다.
+ */
+let parseChain: Promise<unknown> = Promise.resolve();
+function oneParseAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const run = parseChain.then(fn, fn);
+  parseChain = run.catch(() => {});
+  return run;
+}
+
+/**
+ * 첨부파일 파싱 결과 캐시(파일 단위, 6시간). 클라이언트가 끊긴 요청을 다시 보낼 때 같은 파일을 또 받아 파싱하지 않게 한다.
+ * 결과가 수백 KB 일 수 있어 공용 캐시(500개)와 따로 작게 둔다. 진행 중인 같은 파일 요청은 그 결과를 같이 기다린다.
+ */
+const parsedCache = new SimpleCache(40);
+const parsing = new Map<string, Promise<EvaluationResult>>();
+const PARSED_TTL = 6 * 60 * 60 * 1000;
 
 /** 타임아웃 + 재시도 fetch (학교알리미 평가계획 조회/다운로드용) */
 async function fetchT(url: string, init: RequestInit = {}, timeout = FETCH_TIMEOUT): Promise<Response> {
@@ -345,18 +365,33 @@ export async function fetchEvaluationBySeq(
   file: EvaluationFile,
   spec: DisclosureItemSpec = EVAL_ITEM_SPEC
 ): Promise<EvaluationResult> {
-  const { buffer, filename } = await downloadEvaluationFile(downloadParams, file.seq, spec);
-  // filePath를 넘기지 않는다: 다운로드 파일명은 디스크에 없는 가짜 경로라
-  // kordoc의 배포용 HWP COM 폴백이 존재하지 않는 파일을 열려 시도할 수 있음.
-  // 포맷은 매직바이트로 자동 감지되므로 ArrayBuffer만으로 충분.
-  const parsed = await parse(buffer);
-  const markdown = parsed.success ? parsed.markdown ?? "" : "";
-  return {
-    filename: filename || file.filename,
-    fileType: parsed.fileType ?? "unknown",
-    markdown,
-    evaluationSections: extractEvaluationSections(markdown, spec.sectionKeywords),
-  };
+  const key = `${spec.endpoint}?${new URLSearchParams({ ...downloadParams, FILE_SEQ: file.seq })}`;
+  const hit = parsedCache.get<EvaluationResult>(key);
+  if (hit) return hit;
+  const pending = parsing.get(key);
+  if (pending) return pending;
+  const job = (async () => {
+    const { buffer, filename } = await downloadEvaluationFile(downloadParams, file.seq, spec);
+    // filePath를 넘기지 않는다: 다운로드 파일명은 디스크에 없는 가짜 경로라
+    // kordoc의 배포용 HWP COM 폴백이 존재하지 않는 파일을 열려 시도할 수 있음.
+    // 포맷은 매직바이트로 자동 감지되므로 ArrayBuffer만으로 충분.
+    const parsed = await oneParseAtATime(() => parse(buffer));
+    const markdown = parsed.success ? parsed.markdown ?? "" : "";
+    const result: EvaluationResult = {
+      filename: filename || file.filename,
+      fileType: parsed.fileType ?? "unknown",
+      markdown,
+      evaluationSections: extractEvaluationSections(markdown, spec.sectionKeywords),
+    };
+    parsedCache.set(key, result, PARSED_TTL);
+    return result;
+  })();
+  parsing.set(key, job);
+  try {
+    return await job;
+  } finally {
+    parsing.delete(key);
+  }
 }
 
 /**
@@ -457,7 +492,7 @@ export async function parseEvaluationDocument(
   filePath?: string
 ): Promise<{ fileType: string; markdown: string; evaluationSections: string[] }> {
   const buf = input instanceof ArrayBuffer ? input : toArrayBuffer(input);
-  const result = await parse(buf, filePath ? { filePath } : undefined);
+  const result = await oneParseAtATime(() => parse(buf, filePath ? { filePath } : undefined));
   if (!result.success) throw new Error("문서 파싱 실패");
   const markdown = result.markdown ?? "";
   return {

@@ -36,3 +36,8 @@ test("시간 상한을 넘기면 자식을 내리고 실패, 본 프로세스는
   assert.match(r.error ?? "", /안에 끝나지 않음/);
   assert.ok(ticks >= 5, `본 프로세스 타이머가 돌아야 한다 (ticks=${ticks})`);
 });
+
+test("빌드 설정에 자식 프로세스 스크립트가 들어 있다 (빠지면 parseDoc 이 같은 프로세스 파싱으로 돌아간다)", async () => {
+  const { readFileSync } = await import("node:fs");
+  assert.match(readFileSync(new URL("../tsup.config.ts", import.meta.url), "utf8"), /"src\/parse-child\.ts"/);
+});

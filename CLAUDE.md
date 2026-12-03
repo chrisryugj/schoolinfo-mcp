@@ -15,5 +15,5 @@ fly(`school-mcp`·통합 호스트)와 Vercel 은 더 쓰지 않는다. `fly dep
 - 확인: `curl https://mcp.gomdori.app/healthz`
 
 ## 코드 주의
-- 첨부 파싱(`src/evaluation.ts`)은 `oneParseAtATime` 으로 한 번에 하나만 돌리고, 파일 단위 결과를 6시간 캐시한다. 새 파싱 경로도 이 둘을 거치게 할 것
+- 첨부 파싱(`src/evaluation.ts`)은 `parseDoc`(빌드본은 자식 프로세스 `dist/parse-child.js`, 90초 상한)을 `oneParseAtATime` 으로 한 번에 하나만 돌리고, 파일 단위 결과를 6시간 캐시한다. 새 파싱 경로도 이 셋을 거치게 할 것. 같은 프로세스에서 `parse()` 를 직접 부르면 큰 PDF 에 이벤트 루프가 몇 초씩 막혀 헬스체크가 school 을 SIGKILL 한다(2026-12-03)
 - 지역코드: `src/regions.json`은 2026 개편(전남광주통합특별시·인천 신설구·화성 분구)을 **union**으로 반영 — 학교알리미 API가 과도기라 구(광주광역시/전라남도)·신(전남광주통합특별시) 명칭을 섞어 주므로 both 유지해야 브릿지가 안 깨짐

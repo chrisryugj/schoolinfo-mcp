@@ -11,6 +11,9 @@
 
 import { parse } from "kordoc";
 import iconv from "iconv-lite";
+import { fork } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { School } from "./client.js";
 import { fetchWithRetry } from "./lib/fetch-with-retry.js";
 import { SimpleCache } from "./lib/cache.js";
@@ -39,6 +42,50 @@ function oneParseAtATime<T>(fn: () => Promise<T>): Promise<T> {
   const run = parseChain.then(fn, fn);
   parseChain = run.catch(() => {});
   return run;
+}
+
+/** 파싱 결과 중 쓰는 부분 */
+export interface ParsedDoc {
+  success: boolean;
+  fileType?: string;
+  markdown?: string;
+  error?: string;
+}
+
+const PARSE_CHILD = fileURLToPath(new URL("./parse-child.js", import.meta.url));
+/** 파싱 한 건 시간 상한. 넘으면 자식 프로세스를 내리고 실패로 돌려준다 */
+const PARSE_TIMEOUT_MS = 90_000;
+
+/**
+ * 첨부 문서 파싱. 빌드본(dist/parse-child.js 가 있을 때)은 자식 프로세스에서 파싱한다.
+ * 같은 프로세스에서 큰 PDF 를 파싱하면 1분 넘게 이벤트 루프가 막혀 헬스체크가 hang 으로 판정하고 school 을 SIGKILL 했다
+ * (2026-12-03 19:03~19:08 KST 세 번, 재시작 뒤 같은 요청이 재시도로 다시 와 되풀이, 진행 중 요청 43건 502).
+ * 자식은 본 프로세스를 막지 않고, 시간 상한을 넘기면 자식만 내린다. 소스 직접 실행(tsx)·시험은 같은 프로세스에서 파싱한다.
+ */
+export async function parseDoc(buffer: ArrayBuffer, filePath?: string, timeoutMs = PARSE_TIMEOUT_MS): Promise<ParsedDoc> {
+  if (!existsSync(PARSE_CHILD)) return parse(buffer, filePath ? { filePath } : undefined);
+  return parseInChild(PARSE_CHILD, buffer, filePath, timeoutMs);
+}
+
+/** 자식 프로세스 하나에 파싱 한 건을 맡긴다. 자식의 표준 출력은 버린다(stdio MCP 응답과 섞이지 않게) */
+export function parseInChild(script: string, buffer: ArrayBuffer, filePath: string | undefined, timeoutMs: number): Promise<ParsedDoc> {
+  return new Promise((resolve) => {
+    const child = fork(script, [], { execArgv: [], serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    let done = false;
+    const finish = (r: ParsedDoc): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      resolve(r);
+    };
+    const fail = (error: string): void => finish({ success: false, fileType: "unknown", error });
+    const timer = setTimeout(() => fail(`문서 파싱이 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않음`), timeoutMs);
+    child.once("message", (m) => finish(m as ParsedDoc));
+    child.once("error", (e) => fail(`문서 파싱 프로세스 오류: ${e.message}`));
+    child.once("exit", (code, signal) => fail(`문서 파싱 프로세스가 결과 없이 끝남 (${signal ?? code})`));
+    child.send({ data: new Uint8Array(buffer), filePath });
+  });
 }
 
 /**
@@ -375,7 +422,7 @@ export async function fetchEvaluationBySeq(
     // filePath를 넘기지 않는다: 다운로드 파일명은 디스크에 없는 가짜 경로라
     // kordoc의 배포용 HWP COM 폴백이 존재하지 않는 파일을 열려 시도할 수 있음.
     // 포맷은 매직바이트로 자동 감지되므로 ArrayBuffer만으로 충분.
-    const parsed = await oneParseAtATime(() => parse(buffer));
+    const parsed = await oneParseAtATime(() => parseDoc(buffer));
     const markdown = parsed.success ? parsed.markdown ?? "" : "";
     const result: EvaluationResult = {
       filename: filename || file.filename,
@@ -492,7 +539,7 @@ export async function parseEvaluationDocument(
   filePath?: string
 ): Promise<{ fileType: string; markdown: string; evaluationSections: string[] }> {
   const buf = input instanceof ArrayBuffer ? input : toArrayBuffer(input);
-  const result = await oneParseAtATime(() => parse(buf, filePath ? { filePath } : undefined));
+  const result = await oneParseAtATime(() => parseDoc(buf, filePath));
   if (!result.success) throw new Error("문서 파싱 실패");
   const markdown = result.markdown ?? "";
   return {

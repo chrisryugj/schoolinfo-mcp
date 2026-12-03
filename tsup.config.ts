@@ -16,7 +16,7 @@ export default defineConfig([
     banner: { js: "#!/usr/bin/env node" },
   },
   {
-    entry: ["src/server.ts"],
+    entry: ["src/server.ts", "src/parse-child.ts"],
     format: ["esm"],
     dts: false,
     clean: false,

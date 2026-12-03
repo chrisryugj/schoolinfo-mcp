@@ -44,7 +44,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.28.0",
     "iconv-lite": "^0.6.3",
-    "kordoc": "^4.24.8",
+    "kordoc": "^4.25.40",
     "pdfjs-dist": "^4.10.38",
     "zod": "^4.6.7"
   },
